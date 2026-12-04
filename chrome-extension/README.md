@@ -60,6 +60,8 @@ on Medium. `src/article.js` handles this in three steps, all in the page, before
 1. **Protect:** utility-class tokens (those holding `[ ] ( ) : @ /`) are removed from
    `figure`, `picture`, `img`, `figcaption` and `h1`–`h6` in the copy Readability reads.
    Only those tags: trimming every element let Readability drop real text elsewhere.
+   Caption links to the image file itself ("View source image (opens in a new window)")
+   are removed too: Readability counted them as link density and dropped short captions.
 2. **Rescue:** every content image between the first and last paragraph Readability kept
    is looked up in its output. A lost one inside a `<figure>` is put back after the last
    paragraph before it that survived (or just above its caption, if the caption survived).

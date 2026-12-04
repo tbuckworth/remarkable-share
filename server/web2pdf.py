@@ -274,10 +274,21 @@ CONTENT_TAGS = ["figure", "picture", "img", "figcaption", "h1", "h2", "h3", "h4"
 UTILITY_TOKEN = re.compile(r"[\[\]():@/]")
 
 
-def protect_content(html: str) -> str:
-    """Drop utility-class tokens (values or variants: [ ] ( ) : @ /) from content tags."""
+def protect_content(html: str, url: str = "") -> str:
+    """Drop utility-class tokens (values or variants: [ ] ( ) : @ /) from content tags,
+    and caption links to the image file itself ("View source image"): Readability counts
+    their text as link density and drops short captions for it."""
     soup = BeautifulSoup(html, "html.parser")
     changed = False
+    for a in soup.select("figcaption a[href]"):
+        if not IMAGE_FILE.search(urlparse(urljoin(url, a["href"])).path):
+            continue
+        parent = a.parent
+        a.decompose()
+        if parent is not None and parent.name != "figcaption" and not parent.get_text(strip=True) \
+                and not parent.find("img"):
+            parent.decompose()
+        changed = True
     for el in soup.find_all(CONTENT_TAGS):
         classes = el.get("class") or []
         keep = [c for c in classes if not UTILITY_TOKEN.search(c)]
@@ -646,7 +657,7 @@ def dropped_note(images: dict, url: str) -> str:
 
 def extract_article(page_html: str, url: str) -> tuple[str, str]:
     """Extract article content and title using readability, putting back dropped figures."""
-    page_html = protect_content(preserve_math(page_html))
+    page_html = protect_content(preserve_math(page_html), url)
     doc = Document(page_html, url=url)
     title = doc.title()
     # Strip common " - Site Name" or " | Site Name" suffixes

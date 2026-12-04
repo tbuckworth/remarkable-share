@@ -218,3 +218,22 @@ test("published date: a bare month and year under the title, as a last resort", 
   assert.equal(formatDate("2026-08"), "Aug 2026");
   assert.equal(toIsoMonth("no month here 2026"), null);
 });
+
+test("protectContent drops caption links to the image file, so short captions survive", () => {
+  const caption = (n, text) => `<figure class="${SCROLL}"><div><img alt="Chart ${n}" width="1600" height="900"
+      src="https://cdn.example/fig${n}.png"></div>
+      <figcaption><div><p>${text}</p><p><a href="https://cdn.example/fig${n}.png" target="_blank">View source image<span>(opens in a new window)</span></a></p></div></figcaption></figure>`;
+  const html = `<!DOCTYPE html><html><body><main><article>
+      <h1>Report</h1>${PARA(1)}${PARA(2)}
+      ${caption(3, "Figure 3. The gap during post-training RL")}
+      ${PARA(3)}${PARA(4)}
+      <figure><img src="https://cdn.example/x.png" width="800"><figcaption>See <a href="/paper">the paper</a> for details of the setup.</figcaption></figure>
+      ${PARA(5)}</article></main></body></html>`;
+  const d = doc(html);
+  assert.equal(protectContent(d) >= 2, true);
+  assert.equal(d.querySelectorAll("figcaption a").length, 1); // the link to a page stays
+  const out = doc(new Readability(d).parse().content);
+  assert.match(out.body.textContent, /Figure 3\. The gap during post-training RL/);
+  assert.doesNotMatch(out.body.textContent, /View source image/);
+  assert.match(out.body.textContent, /the paper/);
+});
