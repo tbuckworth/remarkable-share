@@ -1,4 +1,4 @@
-import { isPdfUrl, nativeMessage, provenance, sendTab, titleFromPdfUrl, toFolderPath } from "./send.js";
+import { isPdfUrl, nativeMessage, provenance, sendTab, sentMessage, titleFromPdfUrl, toFolderPath } from "./send.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -26,11 +26,6 @@ function whyOptions() {
     note: $("note").value,
     mode: document.querySelector('input[name="mode"]:checked')?.value || "auto",
   };
-}
-
-function sentMessage(result) {
-  // A warning means it uploaded but without the why-note metadata.
-  return result.warning ? `Sent: ${result.title} (${result.warning})` : `Sent: ${result.title}`;
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -107,7 +102,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           showStatus(msg, "loading");
         },
       });
-      showStatus(sentMessage(result), "success");
+      showStatus(sentMessage(result), result.images_lost ? "warning" : "success");
     } catch (e) {
       showStatus(`Error: ${e.message}`, "error");
     } finally {

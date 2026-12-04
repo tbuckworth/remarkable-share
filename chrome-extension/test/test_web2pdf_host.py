@@ -166,7 +166,8 @@ class ProvenanceTests(unittest.TestCase):
         )
         self.assertEqual(
             prov,
-            {"note": "two lines here", "mode": "work", "source_url": "https://a.example/x", "sent_at": SENT_AT},
+            {"note": "two lines here", "mode": "work", "source_url": "https://a.example/x", "sent_at": SENT_AT,
+             "published": ""},
         )
 
     def test_defaults_for_a_message_without_why_fields(self):
@@ -293,8 +294,8 @@ class HostMessageTests(HostTestCase):
     """The extension's message fields reach the uploaded PDF."""
 
     def fake_render(self, calls):
-        def render(html_content, title, meta, output_path, note=""):
-            calls.append({"title": title, "meta": meta, "note": note})
+        def render(html_content, title, meta, output_path, note="", **title_block):
+            calls.append({"title": title, "meta": meta, "note": note, **title_block})
             make_pdf(output_path, title="tmpabc.html")  # what Chrome leaves in /Title today
         return render
 
@@ -307,7 +308,11 @@ class HostMessageTests(HostTestCase):
             reply = self.run_host(ARTICLE_MSG)
 
         self.assertEqual(reply, {"status": "ok", "title": "An article"})
-        self.assertEqual(renders, [{"title": "An article", "meta": "example.com", "note": NOTE}])
+        self.assertEqual(renders, [{
+            "title": "An article", "meta": "example.com", "note": NOTE, "published": "",
+            "date_label": "Published", "images": {"total": 0, "lost": 0, "missing": []},
+            "source_url": "https://example.com/post?id=1&x=2",
+        }])
         name, folder, meta, _ = rmapi.puts[0]
         self.assertEqual((name, folder), ("An article.pdf", "/Articles"))
         self.assertEqual(meta["/Web2pdfNote"], NOTE)
@@ -348,7 +353,7 @@ class HostMessageTests(HostTestCase):
         """A popup built before this change sends no why fields at all."""
         rmapi, renders = FakeRmapi(), []
 
-        def render(html_content, title, meta, output_path, note=""):
+        def render(html_content, title, meta, output_path, note="", **_title_block):
             renders.append(note)
             Path(output_path).write_bytes(b"%PDF-1.4 rendered")
 
@@ -382,6 +387,153 @@ class RenderWithChromeTests(HostTestCase):
         text = self.render_page1("")
         self.assertIn("Render title", text)
         self.assertNotIn("Why:", text)
+
+    def test_publication_date_and_dropped_figures_on_page_one(self):
+        out = self.dir / "out.pdf"
+        with mock.patch.object(HOST, "CHROME", chrome_binary()):
+            HOST.render_pdf(
+                "<p>Body paragraph.</p>", "Render title", "example.com", str(out),
+                published="2025-12-18", images={"total": 3, "lost": 2, "missing": ["Figure one"]},
+                source_url="https://example.com/a",
+            )
+        text = pypdf.PdfReader(str(out)).pages[0].extract_text()
+        self.assertIn("Published 18 Dec 2025", text)
+        self.assertLess(text.index("Render title"), text.index("Published 18 Dec 2025"))
+        self.assertIn("2 of 3 figures were lost in extraction", text)
+        self.assertIn("https://example.com/a", text)
+
+
+class DateLineTests(unittest.TestCase):
+    def test_formats_publication_date_without_locale(self):
+        self.assertEqual(HOST.date_line("2025-12-18"), "Published 18 Dec 2025")
+        self.assertEqual(HOST.date_line("2026-07-03", "Sent"), "Sent 3 Jul 2026")
+
+    def test_says_so_when_there_is_no_date_never_today(self):
+        self.assertEqual(HOST.date_line(""), "Publication date not found")
+        self.assertEqual(HOST.date_line("garbage"), "Publication date not found")
+        self.assertEqual(HOST.date_line("", "Sent"), "Sent date not found")
+        self.assertEqual(HOST.date_line("2025-12-18", "Bogus"), "Published 18 Dec 2025")
+
+    def test_month_only_date(self):
+        self.assertEqual(HOST.clean_published("2026-08"), "2026-08")
+        self.assertEqual(HOST.date_line("2026-08"), "Published Aug 2026")
+        self.assertEqual(HOST.clean_published("2026-13"), "")
+
+    def test_published_must_be_a_real_iso_date(self):
+        self.assertEqual(HOST.clean_published("2025-12-18"), "2025-12-18")
+        for bad in ("2025-13-01", "18 Dec 2025", "2025-12-18T10:00", None, 7):
+            self.assertEqual(HOST.clean_published(bad), "", bad)
+
+    def test_title_block_has_date_line_and_escapes_it(self):
+        page = HOST.build_html("<p>x</p>", "T", "example.com", published="2025-12-18")
+        self.assertIn('<div class="date">Published 18 Dec 2025</div>', page)
+        self.assertNotIn('class="dropped"', page)
+
+    def test_dropped_note_only_when_figures_were_lost(self):
+        self.assertEqual(HOST.dropped_note({"total": 3, "lost": 0}, "https://a.example/"), "")
+        note = HOST.dropped_note({"total": 3, "lost": 1, "missing": ["<b>chart</b>"]}, "https://a.example/?a=1&b=2")
+        self.assertIn("1 of 3 figure was lost", note)
+        self.assertIn("&lt;b&gt;chart&lt;/b&gt;", note)
+        self.assertIn('href="https://a.example/?a=1&amp;b=2"', note)
+
+    def test_read_images_cleans_the_message(self):
+        self.assertEqual(HOST.read_images({}), {"total": 0, "lost": 0, "missing": []})
+        got = HOST.read_images({"images_total": "3", "images_lost": -2, "images_missing": ["a\nb", 5]})
+        self.assertEqual(got, {"total": 3, "lost": 0, "missing": ["a b", "5"]})
+        self.assertEqual(HOST.read_images({"images_missing": "notalist"})["missing"], [])
+
+
+class FilenameTests(unittest.TestCase):
+    def test_long_name_is_cut_at_a_word_and_never_ends_in_a_space(self):
+        title = "Sidestepping Evaluation Awareness and Anticipating Misalignment with Production Evaluations"
+        name = HOST.sanitize_filename(title)
+        self.assertEqual(name, "Sidestepping Evaluation Awareness and Anticipating Misalignment with Production")
+        self.assertLessEqual(len(name), 80)
+        self.assertEqual(name, name.strip())
+
+    def test_short_names_and_reserved_characters_unchanged(self):
+        self.assertEqual(HOST.sanitize_filename("A: B/C"), "A- B-C")
+        self.assertEqual(HOST.sanitize_filename("   "), "untitled")
+
+    def test_one_long_word_is_cut_hard(self):
+        self.assertEqual(len(HOST.sanitize_filename("x" * 200)), 80)
+
+
+class PublicationDateForPdfTests(unittest.TestCase):
+    def test_arxiv_entry_gives_first_version_date(self):
+        atom = b"""<?xml version="1.0"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry><title>A paper</title><published>2025-11-21T18:02:11Z</published>
+          <updated>2026-01-03T09:00:00Z</updated></entry>
+        </feed>"""
+        entry = HOST.arxiv_entry_from_url("https://arxiv.org/abs/2511.18397v2", lambda _r, timeout: FakeResponse(atom))
+        self.assertEqual(entry, {"title": "A paper", "published": "2025-11-21"})
+
+    def test_stamp_text(self):
+        self.assertEqual(HOST.pdf_date_stamp("2025-11-21", "arxiv"), "Published 21 Nov 2025 · arXiv")
+        self.assertEqual(HOST.pdf_date_stamp("2024-03-03", "pdf"), "PDF dated 3 Mar 2024")
+        self.assertEqual(HOST.pdf_date_stamp("", "pdf"), "Publication date not found")
+
+
+@needs_pypdf
+class PdfDateTests(HostTestCase):
+    def pdf_with_creation(self, stamp):
+        path = self.dir / "c.pdf"
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        writer.add_metadata({"/CreationDate": stamp})
+        with open(path, "wb") as f:
+            writer.write(f)
+        return path
+
+    def test_old_creation_date_is_used(self):
+        path = self.pdf_with_creation("D:20240303120000Z")
+        self.assertEqual(HOST.pdf_creation_date(path, now=datetime(2026, 12, 4)), "2024-03-03")
+
+    def test_fresh_creation_date_is_not_a_publication_date(self):
+        path = self.pdf_with_creation("D:20261203120000Z")
+        self.assertIsNone(HOST.pdf_creation_date(path, now=datetime(2026, 12, 4)))
+
+    def test_stamp_writes_text_on_page_one_and_adds_no_page(self):
+        src = self.dir / "s.pdf"
+        make_pdf(src, title="Paper", text_pages=2)
+        self.assertIsNone(HOST.stamp_first_page(str(src), "Published 21 Nov 2025 · arXiv"))
+        reader = pypdf.PdfReader(str(src))
+        self.assertEqual(len(reader.pages), 2)
+        self.assertIn("Published 21 Nov 2025 · arXiv", reader.pages[0].extract_text())
+        self.assertNotIn("Published", reader.pages[1].extract_text())
+        self.assertEqual(reader.metadata["/Title"], "Paper")
+
+    def test_direct_pdf_upload_records_and_stamps_the_date(self):
+        src = self.dir / "src.pdf"
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(width=300, height=300)
+        writer.add_metadata({"/CreationDate": "D:20240303120000Z"})
+        with open(src, "wb") as f:
+            writer.write(f)
+        rmapi = FakeRmapi()
+        msg = {"action": "upload_pdf", "url": src.as_uri(), "title": "paper", "folder": "/", "sent_at": SENT_AT}
+        with mock.patch.object(HOST.subprocess, "run", rmapi):
+            reply = self.run_host(msg)
+        self.assertEqual(reply, {"status": "ok", "title": "paper"})
+        _, _, meta, body = rmapi.puts[0]
+        self.assertEqual(meta["/Web2pdfPublished"], "2024-03-03")
+        self.assertIn("PDF dated 3 Mar 2024", pypdf.PdfReader(io.BytesIO(body)).pages[0].extract_text())
+
+    def test_article_upload_records_published_date(self):
+        rmapi, renders = FakeRmapi(), []
+
+        def render(html_content, title, meta, output_path, note="", **title_block):
+            renders.append(title_block)
+            make_pdf(output_path)
+
+        msg = {**ARTICLE_MSG, "published": "2025-12-18", "date_label": "Published",
+               "images_total": 3, "images_lost": 3, "images_missing": ["Figure 3"]}
+        with mock.patch.object(HOST.subprocess, "run", rmapi), mock.patch.object(HOST, "render_pdf", render):
+            self.run_host(msg)
+        self.assertEqual(renders[0]["published"], "2025-12-18")
+        self.assertEqual(renders[0]["images"], {"total": 3, "lost": 3, "missing": ["Figure 3"]})
+        self.assertEqual(rmapi.puts[0][2]["/Web2pdfPublished"], "2025-12-18")
 
 
 if __name__ == "__main__":

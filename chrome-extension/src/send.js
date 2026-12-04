@@ -1,5 +1,7 @@
 // Shared send pipeline, used by both the popup and the context menu.
 
+import { toIsoDate } from "./article.js";
+
 const NATIVE_HOST = "com.titus.web2pdf";
 
 export function nativeMessage(msg) {
@@ -75,10 +77,44 @@ export function provenance({ note = "", mode = "auto", sourceUrl = "", now = new
 function metaLine(article) {
   if (article.meta) return article.meta;
   const parts = [];
-  if (article.publishedTime) parts.push(article.publishedTime.slice(0, 10));
   if (article.byline) parts.push(article.byline);
   parts.push(article.domain);
   return parts.join(" · ");
+}
+
+/**
+ * The date printed on its own line under the title: when the article was
+ * published, or when the email was sent. Never the send-to-reMarkable date; the
+ * host prints "Publication date not found" when this is empty.
+ */
+export function dateFields(article) {
+  if (article.sentDate) return { published: toIsoDate(article.sentDate) || "", date_label: "Sent" };
+  // findPublishedDate already gives YYYY-MM-DD or YYYY-MM; keep a month-only date as it is.
+  const month = /^\d{4}-\d{2}$/.test(article.publishedTime || "") ? article.publishedTime : "";
+  return { published: toIsoDate(article.publishedTime) || month, date_label: "Published" };
+}
+
+/** Figures the extraction dropped, for the note on page 1 and the popup. */
+export function imageFields(article) {
+  const images = article.images || {};
+  return {
+    images_total: Number(images.total) || 0,
+    images_lost: Number(images.lost) || 0,
+    images_missing: Array.isArray(images.missing) ? images.missing.slice(0, 10) : [],
+  };
+}
+
+/** "Sent: <title>", plus what went wrong on the way, for the popup and the console. */
+export function sentMessage(result) {
+  const notes = [];
+  if (result.images_lost) {
+    notes.push(
+      `but ${result.images_lost} of ${result.images_total} figures were dropped; page 1 links the original`,
+    );
+  }
+  // A host warning means it uploaded without the why-note metadata or date stamp.
+  if (result.warning) notes.push(result.warning);
+  return notes.length ? `Sent: ${result.title} (${notes.join("; ")})` : `Sent: ${result.title}`;
 }
 
 /**
@@ -135,12 +171,16 @@ export async function sendTab(tab, folder, opts = {}) {
   if (!article) throw new Error("No response from page");
 
   onStatus("Rendering PDF and uploading...");
-  return nativeMessage({
+  const images = imageFields(article);
+  const result = await nativeMessage({
     action: "upload",
     title: article.title,
     content: article.content,
     meta: metaLine(article),
     folder: targetFolder,
+    ...dateFields(article),
+    ...images,
     ...stamp(article.url || tab.url),
   });
+  return { ...result, images_lost: images.images_lost, images_total: images.images_total };
 }

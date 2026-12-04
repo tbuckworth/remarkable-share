@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isoWithOffset, provenance, sendTab } from "../src/send.js";
+import { dateFields, imageFields, isoWithOffset, provenance, sendTab, sentMessage } from "../src/send.js";
 
 const OFFSET_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/;
 
@@ -91,7 +91,7 @@ for (const [kind, { tab, article }] of Object.entries(ARTICLES)) {
     const sent = fakeChrome({ article });
     const result = await sendTab({ id: 7, url: tab }, "Articles", { note: "for the essay", mode: "work" });
 
-    assert.deepEqual(result, { status: "ok", title: "Doc" });
+    assert.deepEqual(result, { status: "ok", title: "Doc", images_lost: 0, images_total: 0 });
     assert.equal(sent.length, 1);
     const msg = sent[0];
     assert.equal(msg.action, "upload");
@@ -136,4 +136,38 @@ test("context-menu send (no options) sends an empty note and mode auto", async (
   assert.equal(sent[0].mode, "auto");
   assert.equal(sent[0].source_url, ARTICLES.gmail.article.url);
   assert.match(sent[0].sent_at, OFFSET_ISO);
+});
+
+test("article upload carries the publication date and the dropped-figure count", async () => {
+  const article = {
+    ...ARTICLES.readability.article,
+    publishedTime: "2025-12-18",
+    images: { total: 3, lost: 3, missing: ["Pipeline", "Resampling", "Measurements"] },
+  };
+  const sent = fakeChrome({ article });
+  const result = await sendTab({ id: 7, url: ARTICLES.readability.tab }, "/", {});
+  assert.equal(sent[0].published, "2025-12-18");
+  assert.equal(sent[0].date_label, "Published");
+  assert.equal(sent[0].meta, "example.com"); // the date has its own line now
+  assert.equal(sent[0].images_total, 3);
+  assert.equal(sent[0].images_lost, 3);
+  assert.deepEqual(sent[0].images_missing, ["Pipeline", "Resampling", "Measurements"]);
+  assert.equal(result.images_lost, 3);
+  assert.match(sentMessage(result), /but 3 of 3 figures were dropped/);
+});
+
+test("dateFields: articles say Published, emails say Sent, nothing found stays empty", () => {
+  assert.deepEqual(dateFields({ publishedTime: "2025-12-18T10:00:00Z" }), { published: "2025-12-18", date_label: "Published" });
+  assert.deepEqual(dateFields({ sentDate: "Thu, Jul 30, 2026, 9:14 AM", meta: "x" }), { published: "2026-07-30", date_label: "Sent" });
+  assert.deepEqual(dateFields({ publishedTime: "" }), { published: "", date_label: "Published" });
+});
+
+test("imageFields and sentMessage tolerate missing or odd counts", () => {
+  assert.deepEqual(imageFields({}), { images_total: 0, images_lost: 0, images_missing: [] });
+  assert.equal(sentMessage({ title: "T" }), "Sent: T");
+  assert.equal(sentMessage({ title: "T", warning: "no pypdf" }), "Sent: T (no pypdf)");
+  assert.equal(
+    sentMessage({ title: "T", images_lost: 1, images_total: 2, warning: "w" }),
+    "Sent: T (but 1 of 2 figures were dropped; page 1 links the original; w)",
+  );
 });

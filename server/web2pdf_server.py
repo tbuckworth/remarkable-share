@@ -25,7 +25,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 from web2pdf import (
     fetch_page, extract_article, clean_html, to_pdf, send_to_remarkable,
-    slugify, sanitize_filename,
+    slugify, sanitize_filename, stamp_pdf_date,
     google_doc_id, fetch_google_doc, extract_google_doc,
     assert_fetchable, guarded_request, BlockedURLError,
 )
@@ -269,9 +269,10 @@ def do_convert(url: str, folder: str = "/"):
                 filename = parsed.path.strip("/").replace("/", "-")
                 if filename.lower().endswith(".pdf"):
                     filename = filename[:-4]
-            filename = (filename or "document")[:80]
+            filename = sanitize_filename(filename or "document")
             pdf_path = f"/tmp/{filename}.pdf"
             Path(pdf_path).write_bytes(resp.content)
+            log.info(f"Date on page 1: {stamp_pdf_date(pdf_path, url)}")
             try:
                 ok = send_to_remarkable(pdf_path, folder)
                 if ok:

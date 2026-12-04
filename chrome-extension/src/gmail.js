@@ -148,6 +148,8 @@ export function extractGmail(doc, contextTarget = null) {
     // Gmail dates aren't ISO, so hand the caller a ready-made meta line rather
     // than letting it slice a date out of publishedTime.
     meta: [date, sender, "Gmail"].filter(Boolean).join(" · "),
+    // The date line under the title reads "Sent <date>" for an email.
+    sentDate: date || "",
     publishedTime: "",
     url: doc.location?.href || location.href,
     domain: "mail.google.com",
