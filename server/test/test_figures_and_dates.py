@@ -68,6 +68,21 @@ class FigureTests(unittest.TestCase):
         self.assertEqual(soup.p["class"], ["lg:x"])
         self.assertEqual(soup.div["class"], ["sidebar", "md:flex"])
 
+    def test_caption_links_to_the_image_file_are_dropped(self):
+        page = f"""<html><body><main><article><h1>Report</h1>{para(1)}{para(2)}
+          <figure class="{SCROLL}"><div><img alt="Chart 3" width="1600" src="https://cdn.example/fig3.png"></div>
+          <figcaption><div><p>Figure 3. The gap during post-training RL</p><p><a href="https://cdn.example/fig3.png"
+            target="_blank">View source image<span>(opens in a new window)</span></a></p></div></figcaption></figure>
+          {para(3)}{para(4)}
+          <figure><img src="/x.png" width="800"><figcaption>See <a href="/paper">the paper</a> for the setup.</figcaption></figure>
+          {para(5)}</article></main></body></html>"""
+        soup = BeautifulSoup(W.protect_content(page, URL), "html.parser")
+        self.assertEqual([a.get_text() for a in soup.select("figcaption a")], ["the paper"])
+        _title, content = W.extract_article(page, URL)
+        text = BeautifulSoup(content, "html.parser").get_text()
+        self.assertIn("Figure 3. The gap during post-training RL", text)
+        self.assertNotIn("View source image", text)
+
     def test_lost_figures_are_counted_and_named(self):
         content = f"<div>{para(1)}{para(7)}</div>"
         lost = W.find_lost_images(tailwind_page(), content, URL)

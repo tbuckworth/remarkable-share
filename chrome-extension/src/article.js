@@ -11,13 +11,34 @@
 // classes with values or variants, never meaningful names, so dropping them from
 // content tags is safe. Only content tags: trimming every element let Readability
 // drop real text elsewhere (alignment.openai.com).
+//
+// Links inside a caption to the image file itself ("View source image (opens in a
+// new window)" on alignment.openai.com) go too. Readability counts their text as
+// link density and dropped short captions for it; in print they are noise anyway.
 
 const CONTENT_TAGS = "figure, picture, img, figcaption, h1, h2, h3, h4, h5, h6";
 const UTILITY_TOKEN = /[[\]():@/]/;
 
-/** Remove utility-class tokens from content tags in doc (a clone). Returns how many elements changed. */
+/**
+ * Remove utility-class tokens from content tags, and caption links to image files,
+ * in doc (a clone). Returns how many elements changed.
+ */
 export function protectContent(doc) {
   let changed = 0;
+  for (const a of doc.querySelectorAll("figcaption a[href]")) {
+    let path = "";
+    try {
+      path = new URL(a.getAttribute("href"), doc.baseURI).pathname;
+    } catch {
+      continue;
+    }
+    if (!IMAGE_FILE.test(path)) continue;
+    const parent = a.parentElement;
+    a.remove();
+    // Drop the paragraph it sat in when nothing else is left there.
+    if (parent && parent.tagName !== "FIGCAPTION" && !parent.textContent.trim() && !parent.querySelector("img")) parent.remove();
+    changed++;
+  }
   for (const el of doc.querySelectorAll(CONTENT_TAGS)) {
     const cls = el.getAttribute("class");
     if (!cls) continue;
