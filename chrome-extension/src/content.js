@@ -1,6 +1,7 @@
 import { Readability } from "@mozilla/readability";
 import { extractGmail, isGmail } from "./gmail.js";
 import { extractGoogleDoc, isGoogleDoc } from "./gdoc.js";
+import { findLostImages, findPublishedDate, protectContent, rescueFigures } from "./article.js";
 
 function preserveMath(doc) {
   // CKEditor math elements (LessWrong): LaTeX in data-math-tex attribute
@@ -73,6 +74,9 @@ function install() {
 
       const clone = document.cloneNode(true);
       preserveMath(clone);
+      // Readability deletes figures and headings whose utility classes contain
+      // "header" and the like; see article.js.
+      protectContent(clone);
       const article = new Readability(clone).parse();
 
       if (!article) {
@@ -88,12 +92,29 @@ function install() {
         return el?.content || "";
       };
 
+      const published = findPublishedDate(document, {
+        readabilityTime: article.publishedTime,
+        url: location.href,
+      });
+      // Put back figures Readability dropped anyway, then count what is still
+      // missing. Measured on the live page, which has layout, so sizes are real.
+      let images = { total: 0, lost: 0, missing: [], rescued: 0 };
+      try {
+        const rescue = rescueFigures(document, article.content);
+        article.content = rescue.content;
+        images = { ...findLostImages(document, article.content), rescued: rescue.rescued };
+      } catch (e) {
+        console.warn("Send to reMarkable: figure check failed", e);
+      }
+
       sendResponse({
         title: article.title,
         content: article.content,
         byline: article.byline || getMeta("author") || getMeta("article:author"),
         siteName: article.siteName || "",
-        publishedTime: getMeta("article:published_time") || getMeta("date"),
+        publishedTime: published.date || "",
+        publishedSource: published.source,
+        images,
         url: location.href,
         domain: location.hostname.replace(/^www\./, ""),
       });

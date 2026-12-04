@@ -5,7 +5,7 @@
 // menus *do* appear there, so right-clicking an email is the only way to send
 // one from a popped-out window.
 
-import { sendTab } from "./send.js";
+import { sendTab, sentMessage } from "./send.js";
 
 const MENU_ID = "send-email-to-remarkable";
 
@@ -31,9 +31,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const { lastFolder } = await chrome.storage.local.get("lastFolder");
     // No UI on this path, so no why-note: the PDF is stamped with mode "auto".
     const result = await sendTab(tab, lastFolder || "/", { useContextTarget: true, note: "", mode: "auto" });
-    await badge("✓", "#166534");
-    console.log(`Sent to reMarkable: ${result.title}`);
-    if (result.warning) console.warn(`Send to reMarkable: ${result.warning}`);
+    // "!" when it went but lost figures; the console has the detail.
+    await badge(result.images_lost ? "!" : "✓", result.images_lost ? "#854d0e" : "#166534");
+    console.log(`Send to reMarkable: ${sentMessage(result)}`);
   } catch (e) {
     await badge("✗", "#991b1b");
     console.error("Send to reMarkable failed:", e);

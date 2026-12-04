@@ -35,6 +35,7 @@ reMarkable cloud copy can recover them:
 | `/Web2pdfUrl` | The page the send came from (the PDF URL, or `file://` path, for direct PDFs) |
 | `/Web2pdfSentAt` | Click time, ISO 8601 with a numeric offset, e.g. `2026-10-29T11:09:05+00:00` |
 | `/Subject` | The note, only when non-empty (an existing `/Subject` is otherwise left alone) |
+| `/Web2pdfPublished` | The publication date, `YYYY-MM-DD`, or `""` when none was found |
 
 Other entries, `/Title` included, are kept as they were. For rendered articles `/Title` is
 whatever headless Chrome writes, which is the temporary HTML file's name, so don't read the
@@ -46,6 +47,38 @@ interpreter the host runs under (its `#!/usr/bin/env python3`, which under Chrom
 to `/usr/bin/python3` on macOS). Without it, or for a PDF pypdf can't rewrite (encrypted,
 malformed), the host logs a warning to stderr, uploads the PDF unchanged, and the popup
 shows the warning after "Sent: ...". `/usr/bin/python3 -m pip install --user pypdf` adds it.
+
+## Figures and the publication date
+
+Readability drops figures for reasons that have nothing to do with the figure. Its
+"unlikely candidate" rule deletes any element whose class contains words like `header`
+or `footer`, and Tailwind sites put `scroll-mt-[calc(var(--header-h)…)]` on every figure
+and heading: openai.com lost all of them (Dec 2026). Its class weighting drops figures in
+a `media-column` (anthropic.com), and its image-to-text rules drop most captioned photos
+on Medium. `src/article.js` handles this in three steps, all in the page, before upload:
+
+1. **Protect:** utility-class tokens (those holding `[ ] ( ) : @ /`) are removed from
+   `figure`, `picture`, `img`, `figcaption` and `h1`–`h6` in the copy Readability reads.
+   Only those tags: trimming every element let Readability drop real text elsewhere.
+2. **Rescue:** every content image between the first and last paragraph Readability kept
+   is looked up in its output. A lost one inside a `<figure>` is put back after the last
+   paragraph before it that survived (or just above its caption, if the caption survived).
+   Logos, cards linking to other posts, sign-up boxes, paywalls and comments are skipped.
+3. **Warn:** images still missing are counted. The popup then says "Sent: … (but 2 of 3
+   figures were dropped; …)" in yellow, the right-click badge shows `!`, and page 1 of
+   the PDF carries a boxed line naming them, with a link to the original.
+
+The **publication date** gets its own line under the title ("Published 18 Dec 2025";
+"Sent …" for an email). It is looked for in meta tags, the page's JSON-LD (via
+Readability), a `datePublished` element, a "Published …" or "Posted …" line near the top,
+a `<time>` element, a date in the URL and, last, a bare "August 2026" near the top
+("Published Aug 2026"; `/Web2pdfPublished` is then `YYYY-MM`). When none is found the line says "Publication
+date not found": it is never the send date. Direct PDF uploads get the date stamped in
+page 1's top margin (no page is added): arXiv's first-version date from its API, else the
+PDF's own creation date if it is at least a week old, else "Publication date not found".
+
+Long titles are cut to 80 characters at a word boundary, never leaving a trailing space
+(a name ending in a space defeats exact-name lookups such as `rmapi get`).
 
 ## Gmail
 

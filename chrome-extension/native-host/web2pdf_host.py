@@ -18,7 +18,7 @@ import sys
 import tempfile
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlencode, urlparse
 
@@ -70,6 +70,8 @@ li { margin: 0.2em 0; }
 .title-block { margin-bottom: 1em; border-bottom: 1px solid #ccc; padding-bottom: 0.5em; }
 .title-block .meta { font-size: 9pt; color: #666; margin-top: 0.3em; }
 .title-block .why { font-size: 11pt; font-style: italic; margin-top: 0.3em; }
+.title-block .date { font-size: 12pt; font-weight: bold; margin: 0.2em 0 0.3em 0; }
+.title-block .dropped { font-size: 11pt; margin-top: 0.4em; padding: 0.3em 0.5em; border: 1pt solid #000; }
 """
 
 KATEX_HEAD = (
@@ -115,13 +117,60 @@ def get_folders():
     return folders
 
 
-def build_html(html_content, title, meta, note=""):
+MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+# A full date, or a month alone (2026-08) when the page gives no day.
+ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?$")
+DATE_LABELS = ("Published", "Sent")
+
+
+def clean_published(value):
+    """A YYYY-MM-DD (or month-only YYYY-MM) date from the extension, or "" for anything else."""
+    m = ISO_DATE_RE.match(str(value or "").strip())
+    if not m or not 1 <= int(m.group(2)) <= 12 or (m.group(3) and not 1 <= int(m.group(3)) <= 31):
+        return ""
+    return m.group(0)
+
+
+def format_date(iso):
+    """2025-12-18 -> 18 Dec 2025, without depending on the locale."""
+    m = ISO_DATE_RE.match(iso or "")
+    if not m:
+        return ""
+    month = f"{MONTH_ABBR[int(m.group(2)) - 1]} {m.group(1)}"
+    return f"{int(m.group(3))} {month}" if m.group(3) else month
+
+
+def date_line(published, label="Published"):
+    """What goes under the title: the publication date, or that there is none. Never today's date."""
+    label = label if label in DATE_LABELS else "Published"
+    shown = format_date(clean_published(published))
+    if shown:
+        return f"{label} {shown}"
+    return "Sent date not found" if label == "Sent" else "Publication date not found"
+
+
+def dropped_note(images, source_url):
+    """A boxed line on page 1 when extraction lost figures, so the gap is never silent."""
+    lost, total = images.get("lost", 0), images.get("total", 0)
+    if not lost:
+        return ""
+    what = "figure was" if lost == 1 else "figures were"
+    link = html.escape(source_url or "")
+    where = f' See the original: <a href="{link}">{link}</a>' if link else ""
+    names = [n for n in images.get("missing", []) if n]
+    listed = f" Missing: {html.escape('; '.join(names))}." if names else ""
+    return f'\n<div class="dropped">{lost} of {total} {what} lost in extraction.{listed}{where}</div>'
+
+
+def build_html(html_content, title, meta, note="", published="", date_label="Published", images=None, source_url=""):
     """The page headless Chrome prints: title block, then the extracted content."""
     # Email subjects routinely contain & and <, which would corrupt the markup.
     safe_title = html.escape(title or "")
     safe_meta = html.escape(meta or "")
     note = (note or "").strip()
     why = f'\n<div class="why">Why: {html.escape(note)}</div>' if note else ""
+    date = html.escape(date_line(published, date_label))
+    dropped = dropped_note(images or {}, source_url)
 
     return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>{CLEAN_CSS}</style>
@@ -130,15 +179,16 @@ def build_html(html_content, title, meta, note=""):
 <body>
 <div class="title-block">
 <h1>{safe_title}</h1>
-<div class="meta">{safe_meta}</div>{why}
+<div class="date">{date}</div>
+<div class="meta">{safe_meta}</div>{why}{dropped}
 </div>
 {html_content}
 </body></html>"""
 
 
-def render_pdf(html_content, title, meta, output_path, note=""):
+def render_pdf(html_content, title, meta, output_path, note="", **title_block):
     """Render clean HTML to PDF using headless Chrome."""
-    full_html = build_html(html_content, title, meta, note)
+    full_html = build_html(html_content, title, meta, note, **title_block)
 
     with tempfile.NamedTemporaryFile(suffix=".html", mode="w", delete=False, encoding="utf-8") as f:
         f.write(full_html)
@@ -188,6 +238,25 @@ def read_provenance(msg, fallback_url=""):
         "mode": clean_mode(msg.get("mode")),
         "source_url": str(msg.get("source_url") or fallback_url or ""),
         "sent_at": clean_sent_at(msg.get("sent_at")),
+        # Filled in by the extension for articles, by the host for direct PDFs.
+        "published": clean_published(msg.get("published")),
+    }
+
+
+def read_images(msg):
+    """The extension's count of figures the extraction dropped."""
+    def count(key):
+        try:
+            return max(0, int(msg.get(key) or 0))
+        except (TypeError, ValueError):
+            return 0
+    missing = msg.get("images_missing") or []
+    if not isinstance(missing, list):
+        missing = []
+    return {
+        "total": count("images_total"),
+        "lost": count("images_lost"),
+        "missing": [" ".join(str(m).split())[:80] for m in missing[:10]],
     }
 
 
@@ -198,6 +267,7 @@ def pdf_info(prov):
         "/Web2pdfMode": prov["mode"],
         "/Web2pdfUrl": prov["source_url"],
         "/Web2pdfSentAt": prov["sent_at"],
+        "/Web2pdfPublished": prov.get("published", ""),
     }
     if prov["note"]:
         info["/Subject"] = prov["note"]
@@ -236,9 +306,13 @@ def write_pdf_metadata(pdf_path, info):
         return warning
 
 
-def put_pdf(pdf_path, doc_name, folder, prov):
-    """Stamp the why-note metadata, then hand the PDF to rmapi."""
-    warning = write_pdf_metadata(pdf_path, pdf_info(prov))
+def put_pdf(pdf_path, doc_name, folder, prov, stamp_text=""):
+    """Stamp the why-note metadata (and, for direct PDFs, the date on page 1), then hand the PDF to rmapi."""
+    warnings = []
+    if stamp_text:
+        warnings.append(stamp_first_page(pdf_path, stamp_text))
+    warnings.append(write_pdf_metadata(pdf_path, pdf_info(prov)))
+    warning = "; ".join(w for w in warnings if w) or None
     result = subprocess.run(
         ["rmapi", "put", pdf_path, folder],
         capture_output=True, text=True, timeout=60,
@@ -251,11 +325,20 @@ def put_pdf(pdf_path, doc_name, folder, prov):
     return response
 
 
+NAME_MAX = 80
+
+
 def sanitize_filename(title):
     # reMarkable Cloud rejects filenames containing reserved chars with HTTP 400.
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", title)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .-")
-    return cleaned[:80] or "untitled"
+    if len(cleaned) > NAME_MAX:
+        # Cut at a word boundary, then strip again: a cut that ends in a space
+        # gives a name that exact-name lookups (rmapi get) cannot match.
+        window = cleaned[:NAME_MAX + 1]
+        cut = window.rsplit(" ", 1)[0] if " " in window else ""
+        cleaned = (cut if len(cut) >= NAME_MAX // 2 else cleaned[:NAME_MAX]).strip(" .-")
+    return cleaned or "untitled"
 
 
 def arxiv_id_from_url(url):
@@ -278,9 +361,15 @@ def arxiv_id_from_url(url):
 
 def arxiv_title_from_url(url, opener=urllib.request.urlopen):
     """Resolve an arXiv URL to its article title via the documented Atom API."""
+    return arxiv_entry_from_url(url, opener)["title"]
+
+
+def arxiv_entry_from_url(url, opener=urllib.request.urlopen):
+    """Title and first-version date (YYYY-MM-DD) of an arXiv paper; None for each one not found."""
+    entry = {"title": None, "published": None}
     paper_id = arxiv_id_from_url(url)
     if not paper_id:
-        return None
+        return entry
 
     api_url = "https://export.arxiv.org/api/query?" + urlencode({"id_list": paper_id})
     request = urllib.request.Request(
@@ -291,10 +380,96 @@ def arxiv_title_from_url(url, opener=urllib.request.urlopen):
         with opener(request, timeout=10) as response:
             root = ET.fromstring(response.read())
     except (ET.ParseError, OSError, TimeoutError, ValueError):
-        return None
+        return entry
 
     title = root.findtext(f"{{{ATOM_NS}}}entry/{{{ATOM_NS}}}title", default="")
-    return " ".join(title.split()) or None
+    published = root.findtext(f"{{{ATOM_NS}}}entry/{{{ATOM_NS}}}published", default="")
+    entry["title"] = " ".join(title.split()) or None
+    entry["published"] = clean_published(published[:10]) or None
+    return entry
+
+
+# A PDF's own creation date stands in for a publication date only when it is clearly
+# older than the send: a PDF generated on the fly at download time carries today's date.
+PDF_DATE_MIN_AGE = timedelta(days=7)
+
+
+def pdf_creation_date(pdf_path, now=None):
+    """The PDF's /CreationDate as YYYY-MM-DD, if it is at least a week old; else None."""
+    try:
+        from pypdf import PdfReader
+        raw = str(PdfReader(pdf_path).metadata.get("/CreationDate") or "")
+    except Exception:
+        return None
+    m = re.match(r"^(?:D:)?(\d{4})(\d{2})(\d{2})", raw)
+    if not m:
+        return None
+    try:
+        created = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+    if (now or datetime.now()) - created < PDF_DATE_MIN_AGE:
+        return None
+    return created.strftime("%Y-%m-%d")
+
+
+def pdf_date_stamp(published, source):
+    """The line stamped on page 1 of a direct PDF."""
+    shown = format_date(published)
+    if not shown:
+        return "Publication date not found"
+    return f"Published {shown} · arXiv" if source == "arxiv" else f"PDF dated {shown}"
+
+
+def stamp_first_page(pdf_path, text, size=9):
+    """Write text in the top margin of page 1, on a white band, in place. No page is added,
+    so page numbers stay as they were. Returns None, or a warning when the PDF was left as it was."""
+    try:
+        from pypdf import PageObject, PdfReader, PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    except ImportError:
+        return f"pypdf not importable by {sys.executable}; date not stamped on page 1"
+
+    tmp_path = f"{pdf_path}.stamp-tmp"
+    try:
+        reader = PdfReader(pdf_path)
+        if reader.is_encrypted:
+            raise ValueError("PDF is encrypted")
+        writer = PdfWriter(clone_from=reader)
+        page = writer.pages[0]
+        if int(page.get("/Rotate", 0) or 0) % 360:
+            raise ValueError("page 1 is rotated")
+        box = page.cropbox
+        left, top, width = float(box.left), float(box.top), float(box.width)
+        line = text.encode("latin-1", "replace").decode("latin-1")
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        text_w = 0.52 * size * len(line)  # Helvetica's average advance, near enough to centre
+        x, y = left + (width - text_w) / 2, top - size - 6
+        ops = (f"q 1 g {x - 4:.2f} {y - 3:.2f} {text_w + 8:.2f} {size + 5:.2f} re f "
+               f"BT /W2pDate {size} Tf 0 g {x:.2f} {y:.2f} Td ({escaped}) Tj ET Q")
+        stream = DecodedStreamObject()
+        stream.set_data(ops.encode("latin-1"))
+        stamp = PageObject.create_blank_page(width=float(page.mediabox.width), height=float(page.mediabox.height))
+        stamp[NameObject("/Contents")] = writer._add_object(stream)
+        font = DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+        })
+        stamp[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/W2pDate"): writer._add_object(font)}),
+        })
+        page.merge_page(stamp)
+        with open(tmp_path, "wb") as f:
+            writer.write(f)
+        os.replace(tmp_path, pdf_path)
+        return None
+    except Exception as e:
+        Path(tmp_path).unlink(missing_ok=True)
+        warning = f"could not stamp the date on page 1 ({type(e).__name__}: {e})"
+        log(warning)
+        return warning
 
 
 def upload_pdf(url=None, data=None, title="untitled", folder="/", prov=None):
@@ -303,9 +478,9 @@ def upload_pdf(url=None, data=None, title="untitled", folder="/", prov=None):
     The PDF itself is not altered beyond its metadata: a cover page would shift
     every page number.
     """
-    prov = prov or read_provenance({}, fallback_url=url)
-    if url:
-        title = arxiv_title_from_url(url) or title
+    prov = dict(prov or read_provenance({}, fallback_url=url))
+    arxiv = arxiv_entry_from_url(url) if url else {"title": None, "published": None}
+    title = arxiv["title"] or title
     clean_title = sanitize_filename(title)
 
     if folder != "/":
@@ -335,12 +510,16 @@ def upload_pdf(url=None, data=None, title="untitled", folder="/", prov=None):
         if not Path(pdf_path).exists() or Path(pdf_path).stat().st_size == 0:
             return {"error": "Failed to retrieve PDF"}
 
-        return put_pdf(pdf_path, doc_name, folder, prov)
+        if arxiv["published"]:
+            prov["published"], source = arxiv["published"], "arxiv"
+        else:
+            prov["published"], source = pdf_creation_date(pdf_path) or "", "pdf"
+        return put_pdf(pdf_path, doc_name, folder, prov, stamp_text=pdf_date_stamp(prov["published"], source))
     finally:
         Path(pdf_path).unlink(missing_ok=True)
 
 
-def upload(title, html_content, meta, folder="/", prov=None):
+def upload(title, html_content, meta, folder="/", prov=None, date_label="Published", images=None):
     prov = prov or read_provenance({})
     clean_title = sanitize_filename(title)
 
@@ -357,7 +536,11 @@ def upload(title, html_content, meta, folder="/", prov=None):
 
     pdf_path = os.path.join(PDF_DIR, f"{doc_name}.pdf")
     try:
-        render_pdf(html_content, title, meta, pdf_path, note=prov["note"])
+        render_pdf(
+            html_content, title, meta, pdf_path, note=prov["note"],
+            published=prov["published"], date_label=date_label,
+            images=images, source_url=prov["source_url"],
+        )
         return put_pdf(pdf_path, doc_name, folder, prov)
     finally:
         Path(pdf_path).unlink(missing_ok=True)
@@ -386,6 +569,8 @@ def main():
                 msg["title"], msg["content"], msg.get("meta", ""),
                 msg.get("folder", "/"),
                 prov=read_provenance(msg),
+                date_label=msg.get("date_label", "Published"),
+                images=read_images(msg),
             )
             send_message(result)
         else:

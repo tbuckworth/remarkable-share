@@ -28,7 +28,7 @@ git clone https://github.com/tbuckworth/remarkable-share.git ~/remarkable-share
 cd ~/remarkable-share/server
 
 python3 -m venv ~/web2pdf-env
-~/web2pdf-env/bin/pip install fastapi uvicorn requests readability-lxml beautifulsoup4 lxml
+~/web2pdf-env/bin/pip install fastapi uvicorn requests readability-lxml beautifulsoup4 lxml pypdf
 ```
 
 Start it once by hand to generate your auth token:
@@ -113,3 +113,13 @@ python3 web2pdf.py <url> --rm --rm-folder "/Articles" --font-size 14pt
 journalctl -u web2pdf-server -n 50      # logs
 sudo systemctl restart web2pdf-server   # restart
 ```
+
+## Figures and dates
+
+`web2pdf.py` mirrors the extension's `src/article.js` (keep the two in step): it trims
+utility classes on figures and headings before Readability runs, puts back `<figure>`s
+the extraction dropped, prints a boxed note on page 1 naming any image still missing, and
+prints the publication date under the title ("Publication date not found" when there is
+none, never today's date). PDFs passed through as they are get the date stamped in page 1's
+top margin, which needs `pypdf` in the server's environment; without it they are uploaded
+unchanged. See the extension README, "Figures and the publication date", for the details.
