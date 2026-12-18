@@ -8,6 +8,7 @@ Protocol: 4-byte little-endian length prefix + JSON message.
 
 import base64
 import html
+import http.client
 import json
 import os
 import re
@@ -495,10 +496,15 @@ def download_pdf(url, dest, opener=None):
     try:
         with opener(request, timeout=DOWNLOAD_TIMEOUT) as response, open(dest, "wb") as f:
             shutil.copyfileobj(response, f)
+            # Bytes still owed by Content-Length: a dropped connection ends the copy
+            # without an error (urlretrieve raised ContentTooShortError here).
+            missing = getattr(response, "length", None)
     except urllib.error.HTTPError as e:
         return f"{host} refused the PDF download (HTTP {e.code} {e.reason})"
-    except (OSError, ValueError) as e:
-        return f"could not download the PDF from {host} ({e})"
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        return f"could not download the PDF from {host} ({type(e).__name__}: {e})"
+    if missing:
+        return f"the PDF download from {host} was cut off ({missing} bytes short)"
     with open(dest, "rb") as f:
         if b"%PDF-" not in f.read(1024):
             return f"{host} sent a web page, not a PDF (a login or bot check?)"

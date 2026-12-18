@@ -540,7 +540,8 @@ class PdfDateTests(HostTestCase):
 
 class CloudflareLikeHandler(http.server.BaseHTTPRequestHandler):
     """Answers as assets.claude.com did (Dec 2026): 403 to urllib's default
-    User-Agent, the PDF to anyone else. /login.pdf is a sign-in page instead."""
+    User-Agent, the PDF to anyone else. /login.pdf is a sign-in page instead,
+    and /truncated.pdf stops short of its Content-Length."""
 
     def do_GET(self):
         self.server.user_agents.append(self.headers.get("User-Agent", ""))
@@ -550,9 +551,11 @@ class CloudflareLikeHandler(http.server.BaseHTTPRequestHandler):
             status, ctype, body = 200, "text/html", b"<!DOCTYPE html><html><body>Sign in</body></html>"
         else:
             status, ctype, body = 200, "application/pdf", self.server.pdf_bytes
+        # /truncated.pdf promises more than it sends, then the connection closes.
+        length = len(body) + (500 if self.path == "/truncated.pdf" else 0)
         self.send_response(status)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(length))
         self.end_headers()
         self.wfile.write(body)
 
@@ -605,6 +608,12 @@ class DownloadTests(HostTestCase):
             reply, rmapi = self.send("/paper.pdf")
         self.assertEqual(reply["error"], "127.0.0.1 refused the PDF download (HTTP 403 Forbidden)")
         self.assertEqual(rmapi.puts, [])
+
+    def test_cut_off_download_is_not_uploaded(self):
+        reply, rmapi = self.send("/truncated.pdf")
+        self.assertEqual(reply["error"], "the PDF download from 127.0.0.1 was cut off (500 bytes short)")
+        self.assertEqual(rmapi.puts, [])
+        self.assertEqual(list(self.dir.iterdir()), [])
 
     def test_unreachable_host_is_an_error_not_a_hang(self):
         self.server.shutdown()
