@@ -208,6 +208,11 @@ high-entropy generic secret; it would need an allowlist entry in `~/.gitleaks.to
   in `host_permissions` — Chrome hides it from extensions that couldn't act on file URLs
   anyway, so without it the popup's `fetch()` fails with "Not allowed to load local resource"
   and there is no switch to flip.
+- Web PDFs (`https://…/x.pdf`) are downloaded by the native host, not the browser, so a PDF
+  that needs your login can't be fetched this way. The host sends its own User-Agent:
+  Python's default, `Python-urllib/3.x`, is refused by some CDNs (assets.claude.com's
+  Cloudflare gave `HTTP Error 403: Forbidden`, Dec 2026). A refusal, or a web page served
+  in place of the PDF, comes back to the popup as an error naming the site; nothing is uploaded.
 - arXiv PDF URLs are named from the paper title returned by arXiv's metadata API. If that
   lookup is unavailable, the extension falls back to the PDF URL's filename.
 - Duplicate document names get ` (v2)`, ` (v3)` suffixes rather than overwriting.

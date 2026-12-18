@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
@@ -472,6 +473,38 @@ def stamp_first_page(pdf_path, text, size=9):
         return warning
 
 
+# urllib's default User-Agent, "Python-urllib/3.x", is refused outright by some CDNs:
+# Cloudflare in front of assets.claude.com answered it with 403 Forbidden (Dec 2026),
+# while browsers, curl and any other name got the PDF.
+DOWNLOAD_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; remarkable-share/1.1)",
+    "Accept": "application/pdf,*/*;q=0.8",
+}
+DOWNLOAD_TIMEOUT = 60
+
+
+def download_pdf(url, dest, opener=None):
+    """Save the PDF at url to dest. Returns None, or an error for the popup.
+
+    A response that is not a PDF (a login page, a bot check) is an error too:
+    rmapi would otherwise upload it as a broken document.
+    """
+    opener = opener or urllib.request.urlopen
+    host = urlparse(url).hostname or url
+    request = urllib.request.Request(url, headers=DOWNLOAD_HEADERS)
+    try:
+        with opener(request, timeout=DOWNLOAD_TIMEOUT) as response, open(dest, "wb") as f:
+            shutil.copyfileobj(response, f)
+    except urllib.error.HTTPError as e:
+        return f"{host} refused the PDF download (HTTP {e.code} {e.reason})"
+    except (OSError, ValueError) as e:
+        return f"could not download the PDF from {host} ({e})"
+    with open(dest, "rb") as f:
+        if b"%PDF-" not in f.read(1024):
+            return f"{host} sent a web page, not a PDF (a login or bot check?)"
+    return None
+
+
 def upload_pdf(url=None, data=None, title="untitled", folder="/", prov=None):
     """Upload a PDF to reMarkable. Accepts a URL or base64-encoded data.
 
@@ -503,7 +536,9 @@ def upload_pdf(url=None, data=None, title="untitled", folder="/", prov=None):
                 local_path = unquote(parsed.path)
                 shutil.copy2(local_path, pdf_path)
             else:
-                urllib.request.urlretrieve(url, pdf_path)
+                error = download_pdf(url, pdf_path)
+                if error:
+                    return {"error": error}
         else:
             return {"error": "No URL or data provided"}
 
