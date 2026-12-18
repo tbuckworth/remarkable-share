@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
@@ -10,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -534,6 +536,91 @@ class PdfDateTests(HostTestCase):
         self.assertEqual(renders[0]["published"], "2025-12-18")
         self.assertEqual(renders[0]["images"], {"total": 3, "lost": 3, "missing": ["Figure 3"]})
         self.assertEqual(rmapi.puts[0][2]["/Web2pdfPublished"], "2025-12-18")
+
+
+class CloudflareLikeHandler(http.server.BaseHTTPRequestHandler):
+    """Answers as assets.claude.com did (Dec 2026): 403 to urllib's default
+    User-Agent, the PDF to anyone else. /login.pdf is a sign-in page instead,
+    and /truncated.pdf stops short of its Content-Length."""
+
+    def do_GET(self):
+        self.server.user_agents.append(self.headers.get("User-Agent", ""))
+        if self.headers.get("User-Agent", "").startswith("Python-urllib"):
+            status, ctype, body = 403, "text/plain", b"error code: 1010"
+        elif self.path == "/login.pdf":
+            status, ctype, body = 200, "text/html", b"<!DOCTYPE html><html><body>Sign in</body></html>"
+        else:
+            status, ctype, body = 200, "application/pdf", self.server.pdf_bytes
+        # /truncated.pdf promises more than it sends, then the connection closes.
+        length = len(body) + (500 if self.path == "/truncated.pdf" else 0)
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+@needs_pypdf
+class DownloadTests(HostTestCase):
+    """Direct PDF links are fetched by the host, not the browser."""
+
+    def setUp(self):
+        super().setUp()
+        src = self.dir / "served.pdf"
+        make_pdf(src, title="Served", text_pages=2)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CloudflareLikeHandler)
+        self.server.pdf_bytes = src.read_bytes()
+        self.server.user_agents = []
+        src.unlink()
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def send(self, path):
+        rmapi = FakeRmapi()
+        url = self.base + path
+        msg = {"action": "upload_pdf", "url": url, "title": "paper", "folder": "/", "sent_at": SENT_AT}
+        with mock.patch.object(HOST.subprocess, "run", rmapi):
+            reply = self.run_host(msg)
+        return reply, rmapi
+
+    def test_host_that_refuses_python_urllib_still_gets_the_pdf(self):
+        reply, rmapi = self.send("/3199356bf2d4d9dcf89f3d15d1eea9c3e40e2d40.pdf")
+        self.assertEqual(reply, {"status": "ok", "title": "paper"})
+        self.assertNotIn("Python-urllib", self.server.user_agents[0])
+        _, _, meta, body = rmapi.puts[0]
+        self.assertEqual(meta["/Title"], "Served")
+        self.assertEqual(len(pypdf.PdfReader(io.BytesIO(body)).pages), 2)
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_web_page_instead_of_a_pdf_is_not_uploaded(self):
+        reply, rmapi = self.send("/login.pdf")
+        self.assertIn("127.0.0.1 sent a web page, not a PDF", reply["error"])
+        self.assertEqual(rmapi.puts, [])
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_refusal_names_the_host_and_status(self):
+        with mock.patch.dict(HOST.DOWNLOAD_HEADERS, {"User-Agent": "Python-urllib/3.9"}):
+            reply, rmapi = self.send("/paper.pdf")
+        self.assertEqual(reply["error"], "127.0.0.1 refused the PDF download (HTTP 403 Forbidden)")
+        self.assertEqual(rmapi.puts, [])
+
+    def test_cut_off_download_is_not_uploaded(self):
+        reply, rmapi = self.send("/truncated.pdf")
+        self.assertEqual(reply["error"], "the PDF download from 127.0.0.1 was cut off (500 bytes short)")
+        self.assertEqual(rmapi.puts, [])
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_unreachable_host_is_an_error_not_a_hang(self):
+        self.server.shutdown()
+        self.server.server_close()
+        reply, rmapi = self.send("/paper.pdf")
+        self.assertIn("could not download the PDF from 127.0.0.1", reply["error"])
+        self.assertEqual(rmapi.puts, [])
 
 
 if __name__ == "__main__":
